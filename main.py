@@ -13,12 +13,20 @@ from generator import SecurityPolicy, generate_security_policy
 from validation import (
     ValidationError,
     validate_action,
-    validate_backend,
     validate_direction,
     validate_interface_or_empty,
     validate_ip_or_empty,
     validate_port,
     validate_protocol,
+)
+
+
+POLICY_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("allow_loopback", "Allow loopback"),
+    ("allow_established_related", "Allow established/related"),
+    ("drop_invalid", "Drop invalid packets"),
+    ("allow_icmp", "Allow ICMP/ICMPv6"),
+    ("ipv6_enabled", "Include IPv6"),
 )
 
 
@@ -153,7 +161,7 @@ class RuleRow:
     def destroy(self) -> None:
         self.frame.destroy()
 
-    def collect_and_validate(self, backend: str) -> RuleInput:
+    def collect_and_validate(self) -> RuleInput:
         action = validate_action(self.action_var.get())
         protocol = validate_protocol(self.protocol_var.get())
         port = validate_port(self.port_entry.get() if self.port_entry else "")
@@ -169,18 +177,24 @@ class RuleRow:
             direction=direction,
             source_ip=source_ip,
             destination_ip=destination_ip,
-            backend=backend,
             interface=interface,
         )
 
 
 class FirewallGeneratorApp:
+    """Main Tkinter application for building firewall rules and generating nftables commands.
+
+    Responsibilities:
+    - Provide UI to create/edit rule rows and policy options.
+    - Collect and validate inputs, then assemble commands via `generate_command`
+      and `generate_security_policy`.
+    """
+
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Firewall Rule Generator")
         self.root.geometry("1550x820")
 
-        self.backend_var = tk.StringVar(value="ufw")
         self.message_var = tk.StringVar(value="")
         self.inbound_policy_var = tk.StringVar(value="deny")
         self.outbound_policy_var = tk.StringVar(value="allow")
@@ -210,12 +224,6 @@ class FirewallGeneratorApp:
         main_container.pack(fill=tk.BOTH, expand=True)
         main_container.columnconfigure(0, weight=1)
         main_container.rowconfigure(1, weight=1)
-
-        selection_frame = ttk.Frame(main_container, padding=8)
-        selection_frame.pack(fill=tk.X, pady=(0, 6))
-        ttk.Label(selection_frame, text="Firewall Backend:").pack(side=tk.LEFT, padx=(4, 8))
-        ttk.Radiobutton(selection_frame, text="ufw", variable=self.backend_var, value="ufw").pack(side=tk.LEFT, padx=4)
-        ttk.Radiobutton(selection_frame, text="nftables", variable=self.backend_var, value="nftables").pack(side=tk.LEFT, padx=4)
 
         rules_frame = ttk.Frame(main_container, padding=8)
         rules_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
@@ -267,12 +275,11 @@ class FirewallGeneratorApp:
         toggle_row.columnconfigure(0, weight=1)
         toggle_row.columnconfigure(1, weight=1)
 
-        toggle_keys = ["allow_loopback", "allow_established_related", "drop_invalid", "allow_icmp", "ipv6_enabled"]
-        for index, key in enumerate(toggle_keys):
+        for index, (key, label) in enumerate(POLICY_OPTIONS):
             row = index // 2
             column = index % 2
             self.policy_vars[key] = tk.BooleanVar(value=False)
-            ttk.Checkbutton(toggle_row, text=self._policy_label(key), variable=self.policy_vars[key]).grid(
+            ttk.Checkbutton(toggle_row, text=label, variable=self.policy_vars[key]).grid(
                 row=row,
                 column=column,
                 sticky=tk.W,
@@ -350,16 +357,6 @@ class FirewallGeneratorApp:
                 self.rules_canvas.itemconfigure(self.rules_window_id, width=max(self.rules_frame.winfo_reqwidth(), 1))
             self.rules_canvas.configure(scrollregion=self.rules_canvas.bbox("all"))
 
-    def _policy_label(self, key: str) -> str:
-        labels = {
-            "allow_loopback": "Allow loopback",
-            "allow_established_related": "Allow established/related",
-            "drop_invalid": "Drop invalid packets",
-            "allow_icmp": "Allow ICMP/ICMPv6",
-            "ipv6_enabled": "Include IPv6",
-        }
-        return labels[key]
-
     def _on_mousewheel(self, event: tk.Event) -> None:
         if not self.rules_canvas:
             return
@@ -421,6 +418,9 @@ class FirewallGeneratorApp:
         for row in self.rule_rows.values():
             row.pack(fill=tk.X, padx=(4, 0))
 
+        if self.add_rule_row is not None:
+            self.add_rule_row.pack(fill=tk.X, padx=(4, 0), pady=(6, 0))
+
         self.rules_frame.update_idletasks()
         if self.rules_canvas:
             self.rules_canvas.configure(scrollregion=self.rules_canvas.bbox("all"))
@@ -457,27 +457,37 @@ class FirewallGeneratorApp:
         return self.output_text.get("1.0", tk.END).strip()
 
     def on_generate_all(self) -> None:
+        """Validate all rule rows and generate combined nftables commands.
+
+        On validation error, sets `message_var` with an error message.
+        """
+
         if not self.rule_rows:
-            self.message_var.set("Error: At least one rule required.")
+            self.message_var.set("Fehler: Mindestens eine Regel erforderlich.")
             return
 
         try:
-            backend = validate_backend(self.backend_var.get())
             commands = []
 
-            policy = self._collect_policy(backend)
+            policy = self._collect_policy()
             if policy is not None:
                 commands.append(generate_security_policy(policy))
 
-            rules = [row.collect_and_validate(backend) for row in self.rule_rows.values()]
+            rules = [row.collect_and_validate() for row in self.rule_rows.values()]
             commands.extend(generate_command(rule) for rule in rules)
 
-            self._set_output("\n".join(commands))
+            self._set_output(" ; ".join(commands))
             self.message_var.set("")
         except ValidationError as exc:
-            self.message_var.set(f"Error: {str(exc)}")
+            self.message_var.set(f"Fehler: {str(exc)}")
 
-    def _collect_policy(self, backend: str) -> SecurityPolicy | None:
+    def _collect_policy(self) -> SecurityPolicy | None:
+        """Collect policy options from the UI and return a `SecurityPolicy`.
+
+        Returns `None` when the user left all options at their defaults
+        (no policy commands required).
+        """
+
         if not any(var.get() for var in self.policy_vars.values()) and self.inbound_policy_var.get() == "deny" and self.outbound_policy_var.get() == "allow":
             return None
 
@@ -489,30 +499,7 @@ class FirewallGeneratorApp:
             drop_invalid=self.policy_vars["drop_invalid"].get(),
             allow_icmp=self.policy_vars["allow_icmp"].get(),
             ipv6_enabled=self.policy_vars["ipv6_enabled"].get(),
-            backend=backend,
         )
-
-    def on_copy(self) -> None:
-        command = self._get_output()
-        if not command:
-            self.message_var.set("Error: Please generate rules first.")
-            return
-
-        self.root.clipboard_clear()
-        self.root.clipboard_append(command)
-        self.message_var.set("✓ Commands copied to clipboard")
-
-    def on_export(self) -> None:
-        command = self._get_output()
-        if not command:
-            self.message_var.set("Error: Please generate rules first.")
-            return
-
-        with open("firewall_rules.txt", "a", encoding="utf-8") as handle:
-            handle.write("# Generated Firewall Rules\n" + command + "\n\n")
-        self.message_var.set("✓ Rules exported to firewall_rules.txt")
-
-
 
 def main() -> None:
     root = tk.Tk()

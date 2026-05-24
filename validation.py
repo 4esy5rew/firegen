@@ -8,9 +8,7 @@ import ipaddress
 VALID_ACTIONS = {"allow", "deny"}
 VALID_PROTOCOLS = {"tcp", "udp"}
 VALID_DIRECTIONS = {"inbound", "outbound", "both"}
-VALID_BACKENDS = {"ufw", "nftables"}
-
-
+ 
 class ValidationError(ValueError):
     """Raised when user input fails validation."""
 
@@ -33,13 +31,6 @@ def validate_direction(direction: str) -> str:
     value = (direction or "").strip().lower()
     if value not in VALID_DIRECTIONS:
         raise ValidationError("Direction must be 'inbound', 'outbound', or 'both'.")
-    return value
-
-
-def validate_backend(backend: str) -> str:
-    value = (backend or "").strip().lower()
-    if value not in VALID_BACKENDS:
-        raise ValidationError("Backend must be 'ufw' or 'nftables'.")
     return value
 
 
